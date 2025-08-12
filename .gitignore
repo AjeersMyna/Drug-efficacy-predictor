@@ -1,0 +1,18 @@
+# Exclude Python virtual environment
+.venv/
+
+# Exclude compiled Python files
+__pycache__/
+
+# Exclude generated files from PyInstaller
+*.spec
+
+# Exclude project-specific logs and databases
+*.log
+*.sqlite3
+
+# Exclude IDE-specific files for VS Code
+.vscode/
+
+# Exclude temporary or raw data files, but KEEP the model file
+*.csv

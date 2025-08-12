@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drug Efficacy Predictor</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #0d1a29; /* Dark blue background */
+            color: #e6e9ed; /* Light gray text for contrast */
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 900px;
+            margin: auto;
+            background-color: #1a2a47; /* Slightly lighter container background */
+            padding: 40px;
+            border-radius: 12px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5); /* Deep shadow for depth */
+            text-align: center;
+        }
+        h2 {
+            color: #79a8e9; /* Light blue heading */
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+        p {
+            color: #b0b4be; /* Soft gray for body text */
+            margin-bottom: 25px;
+        }
+        .file-upload-section {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 15px;
+            margin-bottom: 25px;
+        }
+        input[type="file"] {
+            border: 1px solid #3d4c67;
+            padding: 10px;
+            border-radius: 6px;
+            width: 100%;
+            max-width: 400px;
+            background-color: #2a3c5a; /* Darker input background */
+            color: #e6e9ed;
+        }
+        button {
+            background-color: #007bff; /* Primary blue button */
+            color: white;
+            padding: 14px 24px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            width: 100%;
+            max-width: 400px;
+            font-size: 16px;
+            font-weight: 600;
+            transition: background-color 0.3s ease, transform 0.2s ease;
+        }
+        button:hover {
+            background-color: #0056b3;
+            transform: translateY(-2px); /* Slight lift for polish effect */
+        }
+        button:disabled {
+            background-color: #4a5d7c;
+            cursor: not-allowed;
+            transform: none;
+        }
+        #result-container {
+            margin-top: 30px;
+            padding: 20px;
+            border-radius: 8px;
+            animation: fadeIn 0.5s ease-in-out;
+            display: none;
+        }
+        .effective {
+            background-color: #28a745; /* Green for effective */
+            color: white;
+        }
+        .not-effective {
+            background-color: #dc3545; /* Red for not effective */
+            color: white;
+        }
+        #loading-spinner {
+            display: none;
+            margin-top: 25px;
+        }
+        #loading-spinner div {
+            border: 4px solid #f3f3f3;
+            border-top: 4px solid #79a8e9;
+            border-radius: 50%;
+            width: 30px;
+            height: 30px;
+            animation: spin 1s linear infinite;
+            display: inline-block;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .chart-section {
+            margin-top: 40px;
+            padding: 20px;
+            border: 1px solid #3d4c67;
+            border-radius: 8px;
+            background-color: #2a3c5a;
+            display: none;
+            animation: fadeIn 0.5s ease-in-out;
+        }
+        .chart-section h3 {
+            color: #79a8e9;
+            font-weight: 600;
+            margin-bottom: 20px;
+        }
+        #textual-insights {
+            color: #b0b4be;
+            font-style: italic;
+            margin-top: 15px;
+            line-height: 1.5;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h2>🔬 Drug Efficacy Predictor</h2>
+        <p>Upload a CSV file containing one row of 50 feature values to predict if a new drug will be effective.</p>
+
+        <div class="file-upload-section">
+            <label for="csv-file">Choose a CSV file:</label>
+            <input type="file" id="csv-file" accept=".csv" />
+        </div>
+
+        <button onclick="predictFromFile()">Predict Efficacy</button>
+        <div id="loading-spinner">
+            <div></div>
+        </div>
+        <div id="result-container"></div>
+        
+        <div id="shap-chart-section" class="chart-section">
+            <h3>Prediction Breakdown: Top 5 Contributing Features</h3>
+            <p id="textual-insights"></p>
+            <p style="text-align: center; color: #b0b4be; font-style: italic; margin-bottom: 0;">Positive contribution pushes towards 'Effective'</p>
+            <canvas id="shapChart"></canvas>
+        </div>
+
+        <div id="global-importance-section" class="chart-section" style="display: block;">
+            <h3>Global Model Feature Importance</h3>
+            <p style="text-align: center; color: #b0b4be; font-style: italic; margin-bottom: 0;">Features that the model considers most important overall.</p>
+            <canvas id="globalImportanceChart"></canvas>
+        </div>
+    </div>
+
+    <script>
+        let shapChartInstance = null;
+        let globalImportanceChartInstance = null;
+
+        // Fetch global feature importance on page load
+        document.addEventListener('DOMContentLoaded', (event) => {
+            fetchGlobalImportance();
+        });
+
+        async function fetchGlobalImportance() {
+            try {
+                const response = await fetch('/feature_importance');
+                const data = await response.json();
+                if (data.error) {
+                    console.error("Error fetching global importance:", data.error);
+                    return;
+                }
+                
+                const importances = data.importances;
+                const indexedImportances = importances.map((val, index) => ({ value: val, index: index }));
+                indexedImportances.sort((a, b) => b.value - a.value);
+                const topFeatures = indexedImportances.slice(0, 10);
+
+                const labels = topFeatures.map(f => `Feature ${f.index + 1}`);
+                const values = topFeatures.map(f => f.value);
+
+                if (globalImportanceChartInstance) {
+                    globalImportanceChartInstance.destroy();
+                }
+
+                const ctx = document.getElementById('globalImportanceChart').getContext('2d');
+                globalImportanceChartInstance = new Chart(ctx, {
+                    type: 'bar',
+                    data: {
+                        labels: labels,
+                        datasets: [{
+                            label: 'Feature Importance',
+                            data: values,
+                            backgroundColor: 'rgba(121, 168, 233, 0.8)',
+                            borderColor: 'rgba(121, 168, 233, 1)',
+                            borderWidth: 1
+                        }]
+                    },
+                    options: {
+                        indexAxis: 'y',
+                        responsive: true,
+                        scales: { x: { beginAtZero: true, grid: { color: 'rgba(255, 255, 255, 0.1)' } }, y: { grid: { color: 'rgba(255, 255, 255, 0.1)' } } },
+                        plugins: { legend: { display: false }, title: { display: false } }
+                    }
+                });
+            } catch (error) {
+                console.error("Could not fetch global feature importance:", error);
+            }
+        }
+
+        async function predictFromFile() {
+            const fileInput = document.getElementById('csv-file');
+            const file = fileInput.files[0];
+            if (!file) {
+                alert("Please select a CSV file to upload.");
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('file', file);
+
+            const button = document.querySelector('button');
+            const spinner = document.getElementById('loading-spinner');
+            const resultDiv = document.getElementById('result-container');
+            const shapChartSection = document.getElementById('shap-chart-section');
+
+            button.disabled = true;
+            spinner.style.display = 'block';
+            resultDiv.style.display = 'none';
+            shapChartSection.style.display = 'none';
+
+            try {
+                const response = await fetch('/predict', {
+                    method: 'POST',
+                    body: formData
+                });
+                const result = await response.json();
+                
+                resultDiv.style.display = 'block';
+                resultDiv.className = 'not-effective';
+
+                if (result.error) {
+                    resultDiv.textContent = `Error: ${result.error}`;
+                } else {
+                    resultDiv.className = result.prediction === 'Effective' ? 'effective' : 'not-effective';
+                    resultDiv.textContent = `Prediction: This drug compound is likely to be ${result.prediction}.`;
+
+                    // --- NEW: Display textual insight ---
+                    const insightTextElement = document.getElementById('textual-insights');
+                    if (result.insight_text) {
+                        insightTextElement.textContent = result.insight_text;
+                        insightTextElement.style.display = 'block';
+                    } else {
+                        insightTextElement.style.display = 'none';
+                    }
+
+                    // Update SHAP chart
+                    const shapValues = result.shap_values;
+                    const indexedShap = shapValues.map((val, index) => ({ value: val, abs_value: Math.abs(val), index: index }));
+                    indexedShap.sort((a, b) => b.abs_value - a.abs_value);
+                    const topFeatures = indexedShap.slice(0, 5);
+
+                    const labels = topFeatures.map(f => `Feature ${f.index + 1}`);
+                    const values = topFeatures.map(f => f.value);
+                    const backgroundColors = values.map(val => val > 0 ? 'rgba(40, 167, 69, 0.8)' : 'rgba(220, 53, 69, 0.8)');
+                    const borderColors = values.map(val => val > 0 ? 'rgba(40, 167, 69, 1)' : 'rgba(220, 53, 69, 1)');
+
+                    if (shapChartInstance) {
+                        shapChartInstance.destroy();
+                    }
+
+                    const ctx = document.getElementById('shapChart').getContext('2d');
+                    shapChartInstance = new Chart(ctx, {
+                        type: 'bar',
+                        data: {
+                            labels: labels,
+                            datasets: [{
+                                data: values,
+                                backgroundColor: backgroundColors,
+                                borderColor: borderColors,
+                                borderWidth: 1
+                            }]
+                        },
+                        options: {
+                            indexAxis: 'y',
+                            responsive: true,
+                            scales: {
+                                x: { beginAtZero: true, grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#e6e9ed' } },
+                                y: { grid: { color: 'rgba(255, 255, 255, 0.1)' }, ticks: { color: '#e6e9ed' } }
+                            },
+                            plugins: {
+                                legend: { display: false },
+                                title: { display: false }
+                            }
+                        }
+                    });
+
+                    shapChartSection.style.display = 'block';
+                }
+            } catch (error) {
+                resultDiv.style.display = 'block';
+                resultDiv.className = 'not-effective';
+                resultDiv.textContent = `Error: Unable to connect to the server.`;
+            } finally {
+                spinner.style.display = 'none';
+                button.disabled = false;
+            }
+        }
+    </script>
+</body>
+</html>
